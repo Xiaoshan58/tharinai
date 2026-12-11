@@ -1,0 +1,130 @@
+--- a/web-search/policy.js	2026-11-28 16:03:45.682713222 +0000
++++ b/web-search/policy.js	2026-11-28 16:03:45.729194665 +0000
+@@ -38,6 +38,28 @@
+   return Math.min(max, Math.max(min, Math.floor(parsed)));
+ }
+ 
++export const SEARCH_MODES = Object.freeze(['auto', 'on', 'off', 'always']);
++
++/**
++ * Search modes:
++ *   auto   - search only when the latest message needs current/external info
++ *   on     - manual: the user switched Search Web on, always search
++ *   off    - the user switched search off, never search
++ *   always - legacy deployment default: search every non-empty question
++ * Anything else falls back to `fallback` (itself falling back to auto).
++ */
++export function normalizeSearchMode(value, fallback = 'auto') {
++  const mode = String(value ?? '').trim().toLowerCase();
++  if (SEARCH_MODES.includes(mode)) return mode;
++  const safeFallback = String(fallback ?? '').trim().toLowerCase();
++  return SEARCH_MODES.includes(safeFallback) ? safeFallback : 'auto';
++}
++
++export function isSmallTalk(text) {
++  const question = normalizeQuestion(text);
++  return Boolean(question) && SKIP_PATTERNS.some(pattern => pattern.test(question));
++}
++
+ export function needsWebSearch(text) {
+   const question = normalizeQuestion(text);
+   if (!question) return false;
+@@ -72,22 +94,48 @@
+ /**
+  * Resolve the search plan for a chat request.
+  *
+- * Web search is always on: every non-empty chat question is searched and the
+- * retrieved evidence is analysed by the model. Legacy useWebSearch and
+- * forceWebSearch fields are accepted for compatibility but no longer disable
+- * or change the decision.
++ * question - text used to build search queries (may include follow-up context)
++ * trigger  - the user's latest message, used for automatic detection
++ *            (defaults to `question`)
++ * mode     - auto | on | off | always (see normalizeSearchMode)
+  */
+ export function resolveSearchPlan({
+   question,
++  trigger,
++  mode = 'auto',
+   maxQueries = DEFAULT_MAX_QUERIES,
+ } = {}) {
+   const cleanQuestion = normalizeQuestion(question);
+-  const shouldSearch = Boolean(cleanQuestion);
++  const latest = normalizeQuestion(trigger) || cleanQuestion;
++  const searchMode = normalizeSearchMode(mode);
++
++  let shouldSearch = false;
++  let reason;
++  if (!cleanQuestion) {
++    reason = 'empty-question';
++  } else if (searchMode === 'off') {
++    reason = 'user-off';
++  } else if (searchMode === 'on') {
++    shouldSearch = true;
++    reason = 'manual';
++  } else if (searchMode === 'always') {
++    shouldSearch = true;
++    reason = 'always';
++  } else if (needsWebSearch(latest)) {
++    shouldSearch = true;
++    reason = 'auto-detected';
++  } else if (cleanQuestion !== latest && !isSmallTalk(latest) && needsWebSearch(cleanQuestion)) {
++    // Short follow-up ("and its population?") to a question that needed search.
++    shouldSearch = true;
++    reason = 'auto-follow-up';
++  } else {
++    reason = 'auto-skipped';
++  }
+ 
+   return {
+-    mode: shouldSearch ? 'always' : 'off',
++    mode: searchMode,
+     shouldSearch,
+-    reason: shouldSearch ? 'always' : 'empty-question',
++    reason,
+     queries: shouldSearch ? buildSearchQueries(cleanQuestion, maxQueries) : [],
+   };
+ }
+--- a/worker.js	2026-11-28 16:03:45.684456161 +0000
++++ b/worker.js	2026-11-28 16:03:45.730295830 +0000
+@@ -1,4 +1,4 @@
+-import { resolveSearchPlan } from './web-search/policy.js';
++import { resolveSearchPlan, normalizeSearchMode } from './web-search/policy.js';
+ import { runWebSearch, toSearchEvents, buildSearchSystemPrompt } from './web-search/orchestrator.js';
+ import { sanitizeEvidenceText } from './web-search/evidence.js';
+ import { AGENT_WORKFLOW_INSTRUCTION, HUMAN_ASSISTANT_INSTRUCTION, PROGRAMMING_ASSISTANT_INSTRUCTION, UI_ARCHITECTURE_INSTRUCTION } from './prompt-instructions.js';
+@@ -1431,7 +1431,10 @@
+ }
+ 
+ async function prepareWebSearch(body, env, question, identifier) {
+-  const plan = resolveSearchPlan({ question });
++  // body.webSearch is sent by the composer toggle: "on" forces search, "off"
++  // disables it, anything else follows SEARCH_DEFAULT_MODE (auto by default).
++  const mode = normalizeSearchMode(body.webSearch, env.SEARCH_DEFAULT_MODE);
++  const plan = resolveSearchPlan({ question, trigger: extractLastUserMessage(body), mode });
+   const result = await runWebSearch({ question, plan, env, identifier });
+   return {
+     plan,
+@@ -2344,7 +2347,8 @@
+   }
+ 
+   const question = buildContextualQuestion({ messages });
+-  const plan = resolveSearchPlan({ question });
++  // Last-resort grounded answer: always search, no model is available.
++  const plan = resolveSearchPlan({ question, mode: 'always' });
+   const result = await runWebSearch({ question, plan, env, identifier: 'telegram' });
+   if (result.status === 'ok' && result.answer) return result.answer;
+   throw new Error(result.message || 'No chat model is configured. Bind Workers AI or add DEEPSEEK_API_KEY/TAVILY_API_KEY.');
+--- a/wrangler.toml	2026-11-28 16:03:45.686479728 +0000
++++ b/wrangler.toml	2026-11-28 16:03:45.730440887 +0000
+@@ -14,6 +14,10 @@
+ # Tavily is the default web search provider. Set TAVILY_API_KEY as a secret.
+ SEARCH_PROVIDER = "tavily"
+ # Tavily's generated answer is used when no chat model is available.
++# auto = search only when the question needs current/external information.
++# always = search every question (previous behavior). Users can still force
++# search per message with the composer toggle.
++SEARCH_DEFAULT_MODE = "auto"
+ SEARCH_ANSWER_MODE = "basic"
+ SEARCH_TAVILY_DEPTH = "basic"
+ SEARCH_MAX_RESULTS = "5"
