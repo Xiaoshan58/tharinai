@@ -1,0 +1,37 @@
+name = "tharinai"
+main = "worker.js"
+compatibility_date = "2026-11-27"
+
+# Wrangler can infer account_id after `wrangler login`.
+# account_id = "your-cloudflare-account-id"
+
+# Optional: shared rate limiting. Create a KV namespace and paste its ID here.
+# [[kv_namespaces]]
+# binding = "SEARCH_RATE_KV"
+# id = "your-kv-namespace-id"
+
+[vars]
+# Tavily is the default web search provider. Set TAVILY_API_KEY as a secret.
+SEARCH_PROVIDER = "tavily"
+# Tavily's generated answer is used when no chat model is available.
+# auto = DeepSeek selects search for normal text chat; other routes use search policy.
+# always = search every question (previous behavior). Users can still force
+# search per message with the composer toggle.
+SEARCH_DEFAULT_MODE = "auto"
+SEARCH_ANSWER_MODE = "basic"
+SEARCH_TAVILY_DEPTH = "basic"
+SEARCH_MAX_RESULTS = "5"
+SEARCH_MAX_QUERIES = "3"
+SEARCH_TIMEOUT_MS = "6000"
+SEARCH_PAGE_FETCHES = "2"
+SEARCH_EXCERPT_CHARS = "900"
+SEARCH_RATE_LIMIT = "12"
+SEARCH_RATE_WINDOW_MS = "60000"
+# DeepSeek is the primary daily-chat provider; Workers AI is the fallback.
+WORKERS_AI_ONLY = "false"
+PRIMARY_CHAT_PROVIDER = "deepseek"
+WORKERS_AI_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct"
+
+# Workers AI binding is kept as the no-external-key fallback.
+[ai]
+binding = "AI"

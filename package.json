@@ -1,16 +1,11 @@
 {
-  "name": "tharinai-pptx-service",
+  "name": "tharin-ai-web-search-tests",
   "version": "1.0.0",
-  "description": "TharinAi PPTX generation microservice",
-  "main": "server.js",
+  "private": true,
+  "type": "module",
+  "description": "Test-only package manifest for THARIN AI. The deployed Worker is worker.js.",
   "scripts": {
-    "start": "node server.js"
-  },
-  "dependencies": {
-    "express": "^4.18.2",
-    "pptxgenjs": "^3.12.0"
-  },
-  "engines": {
-    "node": ">=18"
+    "test": "node --test tests/*.test.js",
+    "bridge": "node agent-bridge-server.js"
   }
 }
