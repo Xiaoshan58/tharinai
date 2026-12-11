@@ -1,0 +1,145 @@
+name: Reviewed Khmer fine-tuning
+
+on:
+  workflow_dispatch:
+    inputs:
+      dataset_revision:
+        description: "Full reviewed dataset commit SHA"
+        required: true
+        type: string
+      dataset_reviewed:
+        description: "I reviewed the exact dataset revision, license, provenance and content"
+        required: true
+        type: boolean
+      dataset_config:
+        description: "Dataset configuration name (empty for default)"
+        required: false
+        type: string
+      dataset_split:
+        description: "Dataset split"
+        default: "train"
+        required: true
+        type: string
+      text_column:
+        description: "Reviewed plain-text column"
+        required: true
+        type: string
+      benchmark:
+        description: "Path to reviewed independent benchmark JSONL committed on main"
+        required: true
+        type: string
+      model_revision:
+        description: "Full commit SHA for Qwen/Qwen2.5-0.5B"
+        required: true
+        type: string
+      hub_repo:
+        description: "New private model repository, e.g. Xiaoshan2588/tharin-khmer-run1"
+        required: true
+        type: string
+      minimum_accuracy:
+        description: "Minimum benchmark accuracy required to publish (greater than 0 and at most 1)"
+        required: true
+        type: string
+      recovery_id:
+        description: "Unique run ID; reuse exactly to resume on the same runner"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: khmer-training
+  cancel-in-progress: false
+
+jobs:
+  review-gate:
+    runs-on: ubuntu-latest
+    env:
+      REVIEWED: ${{ inputs.dataset_reviewed }}
+    steps:
+      - name: Require main and a human review
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" || "$REVIEWED" != "true" ]]; then
+            echo "Training requires main and explicit dataset review." >&2
+            exit 1
+          fi
+  train:
+    needs: review-gate
+    runs-on: [self-hosted, linux, x64, gpu]
+    timeout-minutes: 1440
+    env:
+      DATASET_REVISION: ${{ inputs.dataset_revision }}
+      DATASET_CONFIG: ${{ inputs.dataset_config }}
+      DATASET_SPLIT: ${{ inputs.dataset_split }}
+      TEXT_COLUMN: ${{ inputs.text_column }}
+      BENCHMARK: ${{ inputs.benchmark }}
+      MODEL_REVISION: ${{ inputs.model_revision }}
+      HUB_REPO: ${{ inputs.hub_repo }}
+      MIN_ACCURACY: ${{ inputs.minimum_accuracy }}
+      RECOVERY_ID: ${{ inputs.recovery_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare isolated environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RECOVERY_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]; then
+            echo "Invalid recovery ID" >&2
+            exit 1
+          fi
+          echo "TRAIN_OUTPUT=$RUNNER_WORKSPACE/tharin-training/$RECOVERY_ID" >> "$GITHUB_ENV"
+          echo "TRAIN_REPORT=$RUNNER_TEMP/tharin-report-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/tharin-training-venv"
+          "$RUNNER_TEMP/tharin-training-venv/bin/python" -m pip install -r training/requirements.txt
+      - name: Validate reviewed data, then train and publish
+        shell: bash
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_DISABLE_TELEMETRY: "1"
+          HF_DEBUG: "0"
+          HF_HUB_VERBOSITY: warning
+          TOKENIZERS_PARALLELISM: "false"
+        run: |
+          set -euo pipefail
+          args=(
+            --dataset-revision "$DATASET_REVISION"
+            --reviewed-dataset-revision "$DATASET_REVISION"
+            --dataset-config "$DATASET_CONFIG"
+            --dataset-split "$DATASET_SPLIT"
+            --text-column "$TEXT_COLUMN"
+            --benchmark "$GITHUB_WORKSPACE/$BENCHMARK"
+            --model-revision "$MODEL_REVISION"
+            --output-dir "$TRAIN_OUTPUT"
+            --report-dir "$TRAIN_REPORT"
+            --hub-repo "$HUB_REPO"
+            --min-accuracy "$MIN_ACCURACY"
+          )
+          py="$RUNNER_TEMP/tharin-training-venv/bin/python"
+          "$py" -m training.run "${args[@]}" --validate-only
+          "$py" -m training.run "${args[@]}"
+      - name: Report result
+        if: always()
+        shell: bash
+        run: |
+          echo "## Khmer training" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "${TRAIN_REPORT:-}" && -f "$TRAIN_REPORT/evaluation.json" ]]; then
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            cat "$TRAIN_REPORT/evaluation.json" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No evaluation report was produced; training may not have completed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Preserve metrics and logs
+        if: always() && env.TRAIN_REPORT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: khmer-training-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            ${{ env.TRAIN_REPORT }}/evaluation.json
+            ${{ env.TRAIN_REPORT }}/training-log.json
