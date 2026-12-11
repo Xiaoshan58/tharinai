@@ -21,6 +21,8 @@ THARIN AI is a static progressive web app backed by a single Cloudflare Worker. 
 
 Web search does **not** train or modify the underlying AI model. Model integration remains separate from search orchestration.
 
+For the separate opt-in Khmer fine-tuning pipeline, review gates, GPU setup, evaluation and first-run instructions, see [training/README.md](training/README.md).
+
 ## Repository layout
 
 | Path | Purpose |
